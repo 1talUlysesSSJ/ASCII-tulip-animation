@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Un tulipán azul y vino hecho completamente de caracteres, animado en la web como el código Python de la rosa digital." />
+    <link rel="icon" href="data:," />
+    <title>Tulipán digital</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet" />
+    <style>
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        background: #040606;
+        color: #e7ede9;
+        font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        /* The phone host's bottom bar covers the end of the page. */
+        padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+        overflow: hidden;
+      }
+      .stage {
+        height: 100dvh;
+        max-width: 620px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        background: #000;
+        position: relative;
+      }
+      @media (min-width: 700px) {
+        .stage { border-left: 1px solid #131916; border-right: 1px solid #131916; }
+      }
+
+      /* ---------- Flower area ---------- */
+      .flower-wrap { flex: 1; position: relative; min-height: 0; }
+      canvas#scene {
+        position: absolute; inset: 0;
+        width: 100%; height: 100%;
+        display: block;
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      canvas#scene.dragging { cursor: grabbing; }
+      .vignette {
+        position: absolute; inset: 0; pointer-events: none;
+        background: radial-gradient(ellipse at 50% 42%, transparent 52%, rgba(0,0,0,.6) 100%);
+      }
+      .label {
+        position: absolute; top: 20px; left: 22px; pointer-events: none;
+        user-select: none;
+      }
+      .label .title {
+        font-size: 11px; font-weight: 700; letter-spacing: .38em;
+        color: rgba(243,244,246,.92);
+      }
+      .label .sub {
+        margin-top: 6px; font-size: 10px; letter-spacing: .14em;
+        color: rgba(156,163,175,.75);
+      }
+
+    </style>
+  </head>
+  <body>
+    <main class="stage">
+      <section class="flower-wrap" aria-label="Animación de un tulipán azul y vino hecho de caracteres">
+        <canvas id="scene" role="img" aria-label="Tulipán de pétalos azules y vino formado por miles de caracteres de código que crecen y florecen; arrastra para moverlo"></canvas>
+        <div class="vignette"></div>
+        <div class="label" aria-hidden="true">
+          <div class="title">TULIPÁN DIGITAL</div>
+          <div class="sub">arrástrala para moverla</div>
+        </div>
+      </section>
+
+    </main>
+
+    <script>
+      'use strict';
+
+      /* ============================================================
+         Tulipán digital — una flor hecha de caracteres.
+         Recreación en web del efecto Python: miles de glifos que
+         crecen (tallo, hojas), forman el capullo y florecen.
+         Al final la flor se queda abierta, sin esfumarse, y se
+         puede mover arrastrando (girar, inclinar y acercar).
+         ============================================================ */
+
+      var CHARS = "01<>{}[]()=+#%@/\\|;:.*~^aeioustnrl";
+      var LEVELS = 22;
+
+      function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
+      function sstep(a, b, x) {
+        var t = clamp((x - a) / (b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      }
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      var R = Math.random;
+      function rr(a, b) { return a + R() * (b - a); }
+
+      /* ---------- Paletas de color (familias de glifos) ---------- */
+      var FAMILIES = [
+        { name: 'blue',  stops: [[10,26,92],[29,78,216],[96,165,250],[175,208,255]] },
+        { name: 'wine',  stops: [[52,5,20],[122,14,44],[190,28,72],[255,150,175]] },
+        { name: 'green', stops: [[4,47,26],[22,163,74],[74,222,128],[190,248,210]] },
+        { name: 'dark',  stops: [[26,8,38],[76,29,99],[147,51,234],[216,180,254]] },
+        { name: 'yellow',stops: [[110,72,4],[234,179,8],[253,224,71],[254,249,195]] },
+        { name: 'white', stops: [[40,44,52],[120,130,145],[203,213,225],[255,255,255]] }
+      ];
+      var FAM = {};
+      FAMILIES.forEach(function (f, i) { FAM[f.name] = i; });
+
+      function gradientColor(stops, t) {
+        t = clamp(t, 0, 1) * (stops.length - 1);
+        var i = Math.min(stops.length - 2, Math.floor(t));
+        var f = t - i, a = stops[i], b = stops[i + 1];
+        return 'rgb(' + Math.round(lerp(a[0], b[0], f)) + ',' +
+                        Math.round(lerp(a[1], b[1], f)) + ',' +
+                        Math.round(lerp(a[2], b[2], f)) + ')';
+      }
+
+      /* Atlas de glifos: una hoja por familia (caracteres × niveles de brillo).
+         Dibujar con drawImage es mucho más rápido que fillText miles de veces. */
+      var CELL = 28;
+      var atlas = [];
+      function buildAtlas() {
+        atlas = FAMILIES.map(function (fam) {
+          var c = document.createElement('canvas');
+          c.width = CHARS.length * CELL;
+          c.height = LEVELS * CELL;
+          var g = c.getContext('2d');
+          g.font = '700 21px "JetBrains Mono", ui-monospace, monospace';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          for (var lv = 0; lv < LEVELS; lv++) {
+            g.fillStyle = gradientColor(fam.stops, lv / (LEVELS - 1));
+            for (var ch = 0; ch < CHARS.length; ch++) {
+              g.fillText(CHARS[ch], ch * CELL + CELL / 2, lv * CELL + CELL / 2 + 1);
+            }
+          }
+          return c;
+        });
+      }
+      buildAtlas();
+      if (document.fonts && document.fonts.load) {
+        document.fonts.load('700 21px "JetBrains Mono"').then(buildAtlas).catch(function () {});
+      }
+
+      /* ============================================================
+         Geometría del tulipán (unidades: tallo de 0 a ~3.1,
+         flor de 3.08 a ~4.55)
+         ============================================================ */
+      function stemX(y) { return 0.10 * Math.sin(y * 1.02) * (1 - y / 3.4); }
+
+      var HEAD_Y = 3.08;
+
+      function petalPoint(p, apertura, out) {
+        var u = p.u, v = p.v, outer = p.layer === 0;
+        var spreadMax = outer ? 0.58 : 0.50;
+        var spreadProfile = Math.pow(Math.sin(Math.PI * (0.12 + 0.88 * u)), 0.75);
+        var r = 0.14 + 0.36 * Math.pow(Math.sin(Math.PI * (0.08 + 0.78 * u)), 1.2);
+        r += apertura * 0.34 * Math.pow(u, 2.6) * (outer ? 1.0 : 0.55);
+        r += v * v * 0.09 * (0.5 + apertura);          // bordes que se enrollan
+        r += (1 - Math.abs(v)) * 0.035;                // nervadura central
+        var y = HEAD_Y + (outer ? 1.40 : 1.55) * Math.pow(u, 0.94)
+              - apertura * (outer ? 0.30 : 0.18) * Math.pow(u, 3);
+        y -= Math.pow(Math.abs(v), 1.6) * 0.14 * sstep(0.55, 1, u) * (1 - 0.4 * apertura);
+        var th = p.angle + v * spreadMax * spreadProfile * (1 + 0.18 * apertura);
+        out.x = r * Math.sin(th);
+        out.y = y;
+        out.z = r * Math.cos(th);
+      }
+
+      function leafCenter(leaf, u, out) {
+        out.x = stemX(leaf.baseY) + leaf.side * (0.06 + leaf.len * Math.pow(u, 1.05));
+        out.y = leaf.baseY + leaf.lift * Math.sin(u * 2.0) - leaf.droop * Math.pow(u, 2.6);
+        out.z = leaf.zOff + 0.10 * Math.sin(u * 3 + leaf.seed);
+      }
+      var _lc1 = {}, _lc2 = {};
+      function leafPoint(p, out) {
+        var leaf = p.leaf, u = p.u, v = p.v;
+        leafCenter(leaf, u, _lc1);
+        leafCenter(leaf, Math.min(1, u + 0.01), _lc2);
+        var tx = _lc2.x - _lc1.x, ty = _lc2.y - _lc1.y;
+        var tl = Math.hypot(tx, ty) || 1;
+        var w = leaf.width * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.72)), 0.85);
+        // dirección del ancho: perpendicular al tallo de la hoja, en pantalla
+        var px = -ty / tl, py = tx / tl;
+        out.x = _lc1.x + px * v * w;
+        out.y = _lc1.y + py * v * w;
+        out.z = _lc1.z + Math.abs(v) * 0.15 - v * v * 0.05
+              + (1 - Math.abs(v)) * 0.03
+              + Math.sin(u * 20 + leaf.seed) * 0.03 * Math.abs(v);
+        // giro leve alrededor del tallo para dar profundidad
+        var ca = Math.cos(leaf.azimuth), sa = Math.sin(leaf.azimuth);
+        var x0 = out.x - stemX(leaf.baseY);
+        out.x = stemX(leaf.baseY) + x0 * ca + out.z * sa;
+        out.z = -x0 * sa + out.z * ca;
+      }
+
+      /* ---------- Generación de partículas ---------- */
+      var particles = [];
+      function baseParticle(fam, bright, birth) {
+        return {
+          fam: FAM[fam], bright: bright, birth: birth,
+          charIdx: Math.floor(R() * CHARS.length),
+          seed: R() * 100, sizeVar: rr(0.8, 1.25),
+          sx: 0, sy: 0, sz: 0,               // desplazamiento al nacer
+          liftArc: 0, centerGlow: false
+        };
+      }
+
+      // Tallo
+      for (var i = 0; i < 620; i++) {
+        var y = Math.pow(R(), 0.92) * 3.12;
+        var ang = R() * Math.PI * 2;
+        var rad = 0.038 - 0.014 * (y / 3.12);
+        var sp = baseParticle('green', 0.34 + 0.5 * (0.5 + 0.5 * Math.cos(ang)), 0.3 + (y / 3.12) * 2.0 + R() * 0.25);
+        sp.type = 'fixed'; sp.sizeMul = 0.78;
+        sp.hx = stemX(y) + rad * Math.sin(ang);
+        sp.hy = y;
+        sp.hz = rad * Math.cos(ang);
+        sp.sx = rr(-0.16, 0.16); sp.sy = rr(-0.35, -0.1); sp.sz = rr(-0.1, 0.1);
+        particles.push(sp);
+      }
+
+      // Hojas
+      var LEAVES = [
+        { side: -1, baseY: 0.85, len: 1.45, lift: 0.95, droop: 0.72, width: 0.30, zOff: 0.02, azimuth: 0.32, seed: 1.7, count: 830, shade: 1.0 },
+        { side:  1, baseY: 1.25, len: 1.35, lift: 1.00, droop: 0.68, width: 0.28, zOff: 0.05, azimuth: -0.28, seed: 4.2, count: 830, shade: 0.95 },
+        { side:  1, baseY: 0.55, len: 1.10, lift: 0.80, droop: 0.60, width: 0.26, zOff: -0.22, azimuth: -0.55, seed: 8.9, count: 520, shade: 0.62 }
+      ];
+      LEAVES.forEach(function (leaf, li) {
+        var made = 0, guard = 0;
+        while (made < leaf.count && guard++ < leaf.count * 30) {
+          var u = Math.pow(R(), 0.9), v = R() * 2 - 1;
+          var wProfile = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.72)), 0.85);
+          if (R() > 0.18 + 0.82 * wProfile) continue;
+          var bright = (0.30 + 0.42 * u + (1 - Math.abs(v)) * 0.30) * leaf.shade * rr(0.85, 1.1);
+          var p = baseParticle('green', bright, 2.2 + li * 0.22 + u * 1.85 + R() * 0.3);
+          p.type = 'leaf'; p.leaf = leaf; p.u = u; p.v = v;
+          // nace en la base de la hoja y se despliega hacia su lugar
+          var home = {}; leafPoint(p, home);
+          p.sx = stemX(leaf.baseY) - home.x;
+          p.sy = leaf.baseY - home.y;
+          p.sz = leaf.zOff - home.z;
+          p.liftArc = 0.14 * (1 - u * 0.5);
+          particles.push(p);
+          made++;
+        }
+      });
+
+      // Cáliz verde bajo la flor
+      for (var i2 = 0; i2 < 320; i2++) {
+        var u2 = R(), th2 = R() * Math.PI * 2;
+        var r2 = 0.15 - 0.04 * u2 + 0.02 * Math.sin(6 * th2) * u2;
+        var cp = baseParticle('green', 0.22 + 0.3 * u2 + 0.2 * (0.5 + 0.5 * Math.cos(th2)), 4.0 + R() * 0.9);
+        cp.type = 'fixed';
+        cp.hx = r2 * Math.sin(th2);
+        cp.hy = 2.94 + u2 * 0.26 + Math.max(0, Math.sin(3 * th2 + 0.6)) * 0.09 * u2 * u2;
+        cp.hz = r2 * Math.cos(th2);
+        cp.sx = rr(-0.3, 0.3); cp.sy = rr(-0.2, 0.35); cp.sz = rr(-0.3, 0.3);
+        particles.push(cp);
+      }
+
+      // Pétalos: 3 azules fuera, 3 vino dentro
+      for (var k = 0; k < 6; k++) {
+        var layer = k % 2;
+        var angle = k * Math.PI / 3;
+        var madeP = 0, guardP = 0;
+        while (madeP < 830 && guardP++ < 830 * 30) {
+          var pu = Math.pow(R(), 0.85), pv = R() * 2 - 1;
+          var spreadF = Math.pow(Math.sin(Math.PI * (0.12 + 0.88 * pu)), 0.75);
+          if (R() > 0.22 + 0.78 * spreadF) continue;
+          var b = 0.36 + 0.60 * sstep(0, 0.7, pu) - 0.12 * sstep(0.85, 1, pu);
+          b *= 0.92 + 0.12 * Math.abs(pv);                       // bordes con luz
+          b *= 0.93 + 0.07 * Math.sin(pv * 16 + k * 2.1);        // venitas
+          b *= 0.72 + 0.28 * Math.cos(angle - 0.5);              // luz desde arriba-izquierda
+          b *= (layer ? 0.94 : 1.0) * rr(0.86, 1.08);
+          var pp = baseParticle(layer ? 'wine' : 'blue', b, 4.3 + (1 - pu) * 0.5 + R() * 1.7);
+          pp.type = 'petal'; pp.u = pu; pp.v = pv; pp.layer = layer; pp.angle = angle;
+          var sa2 = R() * Math.PI * 2, sr = rr(0.5, 1.5);
+          pp.sx = Math.sin(sa2) * sr;
+          pp.sy = rr(0.1, 1.0);
+          pp.sz = Math.cos(sa2) * sr * 0.7;
+          particles.push(pp);
+          madeP++;
+        }
+      }
+
+      // Centro: garganta oscura, estambres y pistilo (se ve al abrir)
+      for (var i3 = 0; i3 < 130; i3++) {
+        var tr = Math.sqrt(R()) * 0.30, ta = R() * Math.PI * 2;
+        var tp = baseParticle('dark', rr(0.25, 0.55), 6.6 + R() * 0.9);
+        tp.type = 'fixed'; tp.centerGlow = true;
+        tp.hx = tr * Math.sin(ta); tp.hy = 3.30 + (0.30 - tr) * 0.25; tp.hz = tr * Math.cos(ta);
+        tp.sx = rr(-0.2, 0.2); tp.sy = rr(0.1, 0.5); tp.sz = rr(-0.2, 0.2);
+        particles.push(tp);
+      }
+      for (var s6 = 0; s6 < 6; s6++) {
+        var sAng = s6 * Math.PI / 3 + Math.PI / 6;
+        for (var j = 0; j < 16; j++) {
+          var fu = j / 15;
+          var fp = baseParticle('dark', 0.45 + 0.4 * fu, 6.8 + R() * 0.8);
+          fp.type = 'fixed'; fp.centerGlow = true;
+          fp.hx = Math.sin(sAng) * 0.22 * fu * fu;
+          fp.hy = 3.32 + 0.30 * fu;
+          fp.hz = Math.cos(sAng) * 0.22 * fu * fu;
+          fp.sx = rr(-0.15, 0.15); fp.sy = rr(0.1, 0.4); fp.sz = rr(-0.15, 0.15);
+          particles.push(fp);
+        }
+        for (var j2 = 0; j2 < 13; j2++) {  // antera amarilla
+          var ap = baseParticle('yellow', rr(0.55, 0.85), 7.0 + R() * 0.8);
+          ap.type = 'fixed'; ap.centerGlow = true;
+          ap.hx = Math.sin(sAng) * 0.22 + rr(-0.035, 0.035);
+          ap.hy = 3.64 + rr(-0.04, 0.04);
+          ap.hz = Math.cos(sAng) * 0.22 + rr(-0.035, 0.035);
+          ap.sx = rr(-0.15, 0.15); ap.sy = rr(0.1, 0.4); ap.sz = rr(-0.15, 0.15);
+          particles.push(ap);
+        }
+      }
+      for (var j3 = 0; j3 < 26; j3++) {  // pistilo
+        var puu = j3 / 25;
+        var pip = baseParticle('yellow', 0.4 + 0.45 * puu, 6.9 + R() * 0.8);
+        pip.type = 'fixed'; pip.centerGlow = true;
+        pip.hx = rr(-0.015, 0.015); pip.hy = 3.32 + 0.42 * puu; pip.hz = rr(-0.015, 0.015);
+        pip.sx = rr(-0.1, 0.1); pip.sy = rr(0.1, 0.4); pip.sz = rr(-0.1, 0.1);
+        particles.push(pip);
+      }
+
+      // Chispas ambientales alrededor de la flor
+      var sparkles = [];
+      for (var i4 = 0; i4 < 110; i4++) {
+        var sFam = ['blue', 'wine', 'white', 'green'][Math.floor(R() * 4)];
+        sparkles.push({
+          fam: FAM[sFam],
+          ang: R() * Math.PI * 2,
+          rad: rr(0.8, 1.7),
+          y: rr(2.9, 4.9),
+          seed: R() * 100,
+          charIdx: Math.floor(R() * CHARS.length),
+          sizeVar: rr(0.45, 0.8)
+        });
+      }
+
+      var TOTAL_GLYPHS = particles.length;
+
+      /* ---------- Línea de tiempo ---------- */
+      function aperturaAt(t) {
+        var a = sstep(7.3, 10.6, t);
+        if (t > 10.6) a += 0.025 * Math.sin((t - 10.6) * 1.7) * sstep(10.6, 11.4, t);
+        return clamp(a, 0, 1.05);
+      }
+      // Cámara: [tiempo, centroY, zoom] — se acerca al florecer, como el video
+      var CAM = [
+        [0.0, 2.37, 1.00],
+        [4.6, 2.43, 1.02],
+        [7.3, 2.66, 1.12],
+        [10.6, 3.10, 1.42],
+        [12.2, 3.14, 1.46]
+      ];
+      function cameraAt(t) {
+        for (var i = 0; i < CAM.length - 1; i++) {
+          if (t <= CAM[i + 1][0]) {
+            var f = sstep(CAM[i][0], CAM[i + 1][0], t);
+            return { cy: lerp(CAM[i][1], CAM[i + 1][1], f), zoom: lerp(CAM[i][2], CAM[i + 1][2], f) };
+          }
+        }
+        return { cy: CAM[CAM.length - 1][1], zoom: CAM[CAM.length - 1][2] };
+      }
+
+      /* ============================================================
+         Render
+         ============================================================ */
+      var canvas = document.getElementById('scene');
+      var ctx = canvas.getContext('2d');
+      var W = 0, H = 0;
+
+      function resize() {
+        var wrap = canvas.parentElement;
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        W = wrap.clientWidth; H = wrap.clientHeight;
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      // buffers de dibujo reutilizables
+      var N = particles.length;
+      var bX = new Float32Array(N), bY = new Float32Array(N), bZ = new Float32Array(N);
+      var bSize = new Float32Array(N), bLevel = new Int16Array(N);
+      var bFam = new Int16Array(N), bChar = new Int16Array(N);
+      var order = new Int32Array(N);
+
+      var _pos = { x: 0, y: 0, z: 0 };
+
+      /* Vista controlada por el usuario: arrastrar gira e inclina
+         la flor; pellizcar o la rueda del ratón acerca y aleja. */
+      var userRotY = 0;        // giro horizontal acumulado
+      var userTilt = 0;        // inclinación vertical acumulada
+      var userZoom = 1;        // acercamiento del usuario
+      var velRotY = 0, velTilt = 0;   // inercia al soltar
+      var dragging = false;
+
+      function render(t) {
+        var apertura = aperturaAt(t);
+        var cam = cameraAt(t);
+        var scale = Math.min(H / 5.0, W / 3.3) * cam.zoom * userZoom;
+        var cx = W / 2, cyScreen = H / 2;
+        var rotY = userRotY + 0.14 * Math.sin(t * 0.35) * sstep(3.5, 8, t);
+        var tilt = 0.06 + userTilt;
+        var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+        var cosT = Math.cos(tilt), sinT = Math.sin(tilt);
+        var glyphBase = clamp(7.6 * Math.pow(cam.zoom * userZoom, 0.7) * (W / 420), 4.6, 13);
+
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, W, H);
+
+        // resplandor suave detrás de la flor (azul a un lado, vino al otro)
+        var headSy = cyScreen - (3.85 - cam.cy) * scale;
+        var glowA = (0.02 + 0.12 * apertura) * sstep(3.8, 6.5, t);
+        var glowR = scale * 1.35;
+        var g1 = ctx.createRadialGradient(cx - scale * 0.35, headSy, 0, cx - scale * 0.35, headSy, glowR);
+        g1.addColorStop(0, 'rgba(37,99,235,' + glowA + ')');
+        g1.addColorStop(1, 'rgba(37,99,235,0)');
+        ctx.fillStyle = g1;
+        ctx.fillRect(cx - scale * 0.35 - glowR, headSy - glowR, glowR * 2, glowR * 2);
+        var g2 = ctx.createRadialGradient(cx + scale * 0.35, headSy, 0, cx + scale * 0.35, headSy, glowR);
+        g2.addColorStop(0, 'rgba(190,24,72,' + glowA + ')');
+        g2.addColorStop(1, 'rgba(190,24,72,0)');
+        ctx.fillStyle = g2;
+        ctx.fillRect(cx + scale * 0.35 - glowR, headSy - glowR, glowR * 2, glowR * 2);
+
+        var count = 0;
+        for (var i = 0; i < N; i++) {
+          var p = particles[i];
+          var pr = (t - p.birth) / 0.85;
+          if (pr <= 0) continue;
+          pr = Math.min(pr, 1);
+          var ease = 1 - Math.pow(1 - pr, 3);
+
+          if (p.type === 'petal') petalPoint(p, apertura, _pos);
+          else if (p.type === 'leaf') leafPoint(p, _pos);
+          else { _pos.x = p.hx; _pos.y = p.hy; _pos.z = p.hz; }
+
+          var x = _pos.x + p.sx * (1 - ease);
+          var y = _pos.y + p.sy * (1 - ease) + Math.sin(ease * Math.PI) * p.liftArc;
+          var z = _pos.z + p.sz * (1 - ease);
+
+          var m = sstep(0, 0.45, pr);
+          if (p.centerGlow) m *= Math.pow(apertura, 1.4);
+          m *= 0.94 + 0.06 * Math.sin(t * 2.2 + p.seed * 7);   // titileo
+          if (m < 0.03) continue;
+
+          // balanceo + inclinación hacia el espectador
+          var rx = x * cosY + z * sinY;
+          var rz = -x * sinY + z * cosY;
+          var dy = y - 2.9;
+          var ry = 2.9 + dy * cosT - rz * sinT;
+          rz = dy * sinT + rz * cosT;
+
+          var bright = p.bright * m * (0.80 + 0.20 * clamp((rz + 0.9) / 1.8, 0, 1));
+          var level = clamp(Math.round(bright / 1.12 * (LEVELS - 1)), 0, LEVELS - 1);
+          var persp = 1 + rz * 0.055;
+
+          bX[count] = cx + rx * scale * persp;
+          bY[count] = cyScreen - (ry - cam.cy) * scale * persp;
+          bZ[count] = rz;
+          bSize[count] = glyphBase * p.sizeVar * (p.sizeMul || 1) * persp;
+          bLevel[count] = level;
+          bFam[count] = p.fam;
+          bChar[count] = p.charIdx;
+          order[count] = count;
+          count++;
+        }
+
+        var idx = Array.prototype.slice.call(order.subarray(0, count));
+        idx.sort(function (a, b) { return bZ[a] - bZ[b]; });
+
+        for (var j = 0; j < count; j++) {
+          var bi = idx[j];
+          var size = bSize[bi];
+          ctx.drawImage(atlas[bFam[bi]],
+            bChar[bi] * CELL, bLevel[bi] * CELL, CELL, CELL,
+            bX[bi] - size / 2, bY[bi] - size / 2, size, size);
+        }
+
+        // chispas ambientales (se quedan con la flor y giran con ella)
+        var sparkA = sstep(2.5, 5, t);
+        if (sparkA > 0.01) {
+          for (var s = 0; s < sparkles.length; s++) {
+            var spk = sparkles[s];
+            var tw = 0.5 + 0.5 * Math.sin(t * 1.8 + spk.seed * 9);
+            var lvl = clamp(Math.round(sparkA * tw * 0.6 * (LEVELS - 1)), 0, LEVELS - 1);
+            if (lvl < 2) continue;
+            var sx0 = Math.sin(spk.ang + t * 0.05) * spk.rad;
+            var sz0 = Math.cos(spk.ang + t * 0.05) * spk.rad * 0.5;
+            var sxp = sx0 * cosY + sz0 * sinY;
+            var syp = spk.y + Math.sin(t * 0.4 + spk.seed) * 0.12;
+            var sSize = glyphBase * spk.sizeVar;
+            ctx.drawImage(atlas[spk.fam],
+              spk.charIdx * CELL, lvl * CELL, CELL, CELL,
+              cx + sxp * scale - sSize / 2,
+              cyScreen - (syp - cam.cy) * scale - sSize / 2,
+              sSize, sSize);
+          }
+        }
+
+        return count;
+      }
+
+      /* ---------- Mover la flor: arrastrar, pellizcar, rueda ---------- */
+      var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      var pointers = {};        // pointerId -> {x, y}
+      var pointerCount = 0;
+      var lastPinchDist = 0;
+      var lastMoveTs = 0;
+
+      function pinchDist() {
+        var pts = Object.keys(pointers).map(function (id) { return pointers[id]; });
+        if (pts.length < 2) return 0;
+        return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      }
+
+      canvas.addEventListener('pointerdown', function (e) {
+        pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+        pointerCount++;
+        dragging = true;
+        velRotY = 0; velTilt = 0;
+        lastPinchDist = pinchDist();
+        lastMoveTs = performance.now();
+        canvas.classList.add('dragging');
+        if (canvas.setPointerCapture) {
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+        }
+      });
+
+      canvas.addEventListener('pointermove', function (e) {
+        var prev = pointers[e.pointerId];
+        if (!prev) return;
+        var dx = e.clientX - prev.x;
+        var dy = e.clientY - prev.y;
+        pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+
+        if (pointerCount >= 2) {
+          // pellizco: acercar / alejar
+          var d = pinchDist();
+          if (lastPinchDist > 0 && d > 0) {
+            userZoom = clamp(userZoom * (d / lastPinchDist), 0.65, 1.9);
+          }
+          lastPinchDist = d;
+        } else {
+          // un dedo / ratón: girar e inclinar
+          var now = performance.now();
+          var dt = Math.max((now - lastMoveTs) / 1000, 0.008);
+          lastMoveTs = now;
+          var dRot = dx * 0.0085;
+          var dTilt = dy * 0.0045;
+          userRotY += dRot;
+          userTilt = clamp(userTilt + dTilt, -0.5, 0.6);
+          // velocidad suavizada para la inercia al soltar
+          velRotY = velRotY * 0.7 + (dRot / dt) * 0.3;
+          velTilt = velTilt * 0.7 + (dTilt / dt) * 0.3;
+        }
+        if (reducedMotion) drawStatic();
+      });
+
+      function endPointer(e) {
+        if (!pointers[e.pointerId]) return;
+        delete pointers[e.pointerId];
+        pointerCount = Math.max(0, pointerCount - 1);
+        lastPinchDist = pinchDist();
+        if (pointerCount === 0) {
+          dragging = false;
+          canvas.classList.remove('dragging');
+          if (reducedMotion) { velRotY = 0; velTilt = 0; }
+        }
+      }
+      canvas.addEventListener('pointerup', endPointer);
+      canvas.addEventListener('pointercancel', endPointer);
+
+      canvas.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        userZoom = clamp(userZoom * Math.exp(-e.deltaY * 0.0012), 0.65, 1.9);
+        if (reducedMotion) drawStatic();
+      }, { passive: false });
+
+      /* ---------- Bucle principal ---------- */
+      var tGlobal = 0;
+      var lastTs = null;
+
+
+      function drawStatic() {
+        render(12.2); // flor abierta, quieta (pero se puede mover)
+      }
+
+      function frame(ts) {
+        if (lastTs === null) lastTs = ts;
+        var dt = Math.min((ts - lastTs) / 1000, 0.05);
+        lastTs = ts;
+        tGlobal += dt;   // sin loop: al florecer, la flor se queda ahí
+        if (!dragging && (Math.abs(velRotY) > 0.001 || Math.abs(velTilt) > 0.001)) {
+          userRotY += velRotY * dt;
+          userTilt = clamp(userTilt + velTilt * dt, -0.5, 0.6);
+          var decay = Math.exp(-2.6 * dt);
+          velRotY *= decay;
+          velTilt *= decay;
+        }
+        render(tGlobal);
+        requestAnimationFrame(frame);
+      }
+
+      if (reducedMotion) {
+        drawStatic();
+        window.addEventListener('resize', drawStatic);
+      } else {
+        requestAnimationFrame(frame);
+      }
+    </script>
+  </body>
+</html>
